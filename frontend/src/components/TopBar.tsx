@@ -4,29 +4,33 @@ import { Magnetic } from "./Magnetic";
 import { SOCIAL, openSocial } from "../config/social";
 import { useStore } from "../store/useStore";
 import { post } from "../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { requestSwitch } from "./SwitchStrategyModal";
 
 const MODE_STYLE: Record<string, string> = {
   DEMO: "border-cyan-neon/50 text-cyan-200 bg-cyan-500/10",
   PAPER: "border-violet-neon/50 text-violet-200 bg-violet-500/10",
-  "MT5 DEMO": "border-profit/60 text-emerald-200 bg-emerald-500/10",
-  "MT5 LIVE": "border-loss text-white bg-loss/70 shadow-loss",
 };
+const modeStyle = (mode: string) =>
+  MODE_STYLE[mode] ?? (/LIVE/.test(mode) ? "border-loss text-white bg-loss/70 shadow-loss" : "border-profit/60 text-emerald-200 bg-emerald-500/10");
 
 export function ModePill() {
   const mode = useStore((s) => s.mode);
-  const autoTrade = useStore((s) => s.autoTrade);
-  const execution = useStore((s) => s.execution);
+  const accounts = useStore((s) => s.accounts);
   const analystMode = useStore((s) => s.analystMode);
   const aiProvider = useStore((s) => s.aiProvider);
-  const autoLabel = execution === "mt5" ? "AUTO ON" : autoTrade ? "AUTO PAUSED" : null;
+  const armed = accounts.filter((a) => a.broker !== "paper" && a.enabled && a.armed);
+  const paused = armed.filter((a) => !a.ready);
+  const autoLabel = armed.length ? (paused.length ? "AUTO PAUSED" : "AUTO ON") : null;
   return (
     <span className="inline-flex items-center gap-1.5">
-      <span data-cursor="Mode" className={`chip font-mono tracking-widest ${MODE_STYLE[mode] ?? MODE_STYLE.DEMO}`}>
-        <span className={`h-1.5 w-1.5 rounded-full ${mode === "MT5 LIVE" ? "bg-white animate-pulse" : "bg-current"}`} />
+      <span data-cursor="Mode" title="Where orders go: Demo/Paper simulation, or a broker account" className={`chip font-mono tracking-widest ${modeStyle(mode)}`}>
+        <span className={`h-1.5 w-1.5 rounded-full ${/LIVE/.test(mode) ? "bg-white animate-pulse" : "bg-current"}`} />
         {mode}
       </span>
       {autoLabel && (
-        <span title="Auto-trading (Settings)" className={`chip font-mono text-[10px] tracking-widest ${execution === "mt5" ? "border-profit/60 text-emerald-200" : "border-warn/50 text-amber-200"}`}>
+        <span title={paused.length ? paused.map((a) => `${a.label}: ${a.ready_reason}`).join("\n") : "Auto-trading on your broker account(s)"}
+          className={`chip font-mono text-[10px] tracking-widest ${paused.length ? "border-warn/50 text-amber-200" : "border-profit/60 text-emerald-200"}`}>
           {autoLabel}
         </span>
       )}
@@ -37,24 +41,69 @@ export function ModePill() {
   );
 }
 
-/** Two-way switch between the real strategy and the random 1-minute TEST scalper. */
+const STATE_DOT: Record<string, string> = { running: "bg-profit", paused: "bg-warn animate-pulse", stopped: "bg-slate-600" };
+
+/** "N strategies active": a quick menu to stop, start or switch strategies (always through the confirmation popup). */
 export function StrategySwitch() {
-  const strategy = useStore((s) => s.strategy);
-  const timeframe = useStore((s) => s.timeframe);
-  const test = strategy === "test_scalper";
-  const choose = async (name: string) => {
-    if (name === strategy) return;
-    const r = await post<{ ok: boolean; message?: string }>("/api/strategy", { strategy: name });
-    if (!r.ok) useStore.getState().pushToast({ level: "warning", title: "Strategy unchanged", message: r.message ?? "" });
-  };
-  const seg = (on: boolean, danger: boolean) =>
-    `rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${on ? (danger ? "bg-amber-500/25 text-amber-100 shadow-[0_0_12px_rgba(245,158,11,0.35)]" : "bg-cyan-500/20 text-white shadow-glow") : "text-slate-400 hover:text-slate-200"}`;
+  const deployments = useStore((s) => s.deployments);
+  const positions = useStore((s) => s.positions);
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    window.addEventListener("mousedown", off);
+    return () => window.removeEventListener("mousedown", off);
+  }, [open]);
+  const active = deployments.filter((d) => d.status === "active");
+  const warn = active.some((d) => d.demo_only) || active.some((d) => d.state === "paused");
+  const label = active.length === 0 ? "No strategy active" : active.length === 1 ? active[0].strategy_label : `${active.length} strategies active`;
+  const pick = (fn: () => void) => { setOpen(false); fn(); };
   return (
-    <div className="flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/30 p-0.5" title="Which strategy places trades">
-      <button data-cursor="Strategy" className={seg(!test, false)} onClick={() => choose("liquidity_sweep")}>Liquidity Sweep</button>
-      <button data-cursor="Strategy" className={seg(test, true)} onClick={() => choose("test_scalper")}>
-        Test 1-min{test ? ` · ${timeframe}` : ""}
+    <div ref={ref} className="relative">
+      <button data-cursor="Strategies" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="menu"
+        className={`flex items-center gap-1.5 rounded-lg border bg-black/30 px-2.5 py-1 text-[11px] font-semibold ${warn ? "border-amber-400/50 text-amber-100" : "border-white/10 text-white"}`}>
+        <span className={`h-1.5 w-1.5 rounded-full ${active.length ? (warn ? "bg-warn" : "bg-profit") : "bg-slate-500"}`} />
+        <span className="max-w-[200px] truncate">{label}</span>
+        {active.length === 1 && <span className="num text-slate-400">{active[0].timeframe}</span>}
+        <span className="text-slate-500">▾</span>
       </button>
+      {open && (
+        <div role="menu" className="glass-strong absolute right-0 top-9 z-50 w-[360px] p-2 text-[12px]">
+          {deployments.length === 0 && <p className="px-2 py-3 text-slate-400">No strategies yet.</p>}
+          {deployments.map((d) => {
+            const others = active.filter((x) => x.account_id === d.account_id && x.id !== d.id);
+            return (
+              <div key={d.id} className="rounded-lg px-2 py-1.5 hover:bg-white/[0.04]">
+                <div className="flex items-center gap-2">
+                  <span className={`h-2 w-2 flex-none rounded-full ${STATE_DOT[d.state]}`} title={d.state_reason || d.state} />
+                  <span className="min-w-0 flex-1 truncate text-white">{d.strategy_label}</span>
+                  <span className="num text-slate-500">{d.timeframe}</span>
+                  {d.status === "active" ? (
+                    <button className="btn-ghost px-2 py-0.5 text-[11px]" onClick={() => pick(() => requestSwitch({ stop: [d.id] }))}>Stop</button>
+                  ) : (
+                    <>
+                      <button className="btn-ghost px-2 py-0.5 text-[11px]" onClick={() => pick(() => requestSwitch({ stop: [], startId: d.id }))}>Start</button>
+                      {others.length > 0 && (
+                        <button className="btn-ghost px-2 py-0.5 text-[11px] text-cyan-200" title={`Stop ${others.map((o) => o.strategy_label).join(", ")} and start this one`}
+                          onClick={() => pick(() => requestSwitch({ stop: others.map((o) => o.id), startId: d.id }))}>Switch to</button>
+                      )}
+                    </>
+                  )}
+                </div>
+                <div className="ml-4 truncate text-[10.5px] text-slate-500">
+                  {d.account_label} · {d.instruments.join(", ")}{(() => { const n = positions.filter((p) => p.deployment_id === d.id).length; return n ? ` · ${n} open` : ""; })()}
+                  {d.state === "paused" && d.state_reason ? <span className="text-amber-300"> · {d.state_reason}</span> : null}
+                </div>
+              </div>
+            );
+          })}
+          <button className="mt-1 w-full rounded-lg border border-white/10 px-2 py-1.5 text-left text-cyan-200 hover:bg-white/[0.04]"
+            onClick={() => pick(() => useStore.getState().set({ view: "settings", settingsTab: "strategies" }))}>
+            ＋ Activate a strategy / manage in Settings
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -108,11 +157,12 @@ export function SocialPills({ small = false }: { small?: boolean }) {
 }
 
 export function TopBar() {
-  const { beginner, sound, toggle, set, wsConnected, dataSource } = useStore();
+  const { beginner, sound, toggle, set, wsConnected } = useStore();
+  const demoRunning = useStore((s) => s.deployments.some((d) => d.state === "running" && s.accounts.find((a) => a.id === d.account_id)?.data_source === "demo"));
   const runScenario = async () => {
     const r = await post<{ ok: boolean; message?: string; instrument?: string }>("/api/demo/scenario", {});
     if (!r.ok) useStore.getState().pushToast({ level: "warning", title: "Scenario", message: r.message ?? "Unavailable" });
-    else useStore.getState().set({ instrument: (r.instrument as never) ?? "XAUUSD" });
+    else useStore.getState().set({ instrument: r.instrument ?? "XAUUSD", chartSource: "demo" });
   };
   return (
     <header className="relative z-40 flex h-14 items-center gap-3 border-b border-white/[0.06] bg-space-900/70 px-4 backdrop-blur-xl">
@@ -129,7 +179,8 @@ export function TopBar() {
           data-cursor="Play"
           whileHover={{ scale: 1.04 }}
           whileTap={{ scale: 0.95 }}
-          disabled={dataSource !== "demo"}
+          disabled={!demoRunning}
+          title={demoRunning ? "Plant a textbook setup in the Demo market" : "Needs a strategy running on a Demo-data paper account"}
           onClick={runScenario}
           className="btn-primary px-3 py-1.5 text-xs"
         >

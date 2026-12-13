@@ -11,6 +11,14 @@ from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 from .indicators import SPECS, InstrumentSpec
+from .instruments import get_spec
+
+# Spread limits for instruments without their own setting, by asset class. Forex / metals in canonical points;
+# crypto and other classes as a fraction of price (e.g. 0.0005 = 0.05%). XAUUSD / BTCUSD keep their own fields.
+SPREAD_CLASS_DEFAULTS: dict[str, tuple[str, float]] = {
+    "forex": ("points", 30.0), "metal": ("points", 50.0), "crypto": ("fraction", 0.0005),
+    "index": ("fraction", 0.0005), "other": ("fraction", 0.0005),
+}
 
 
 @dataclass
@@ -32,6 +40,22 @@ class RiskRules:
     news_hours_utc: list[int] = field(default_factory=list)
     max_entry_drift_r: float = 0.3  # live price may be at most this many R away from the planned entry
     max_bar_age_s: int = 360  # live data: the confirmation bar must have closed within this many seconds
+    spread_limits: dict[str, float] = field(default_factory=dict)  # per-instrument overrides, in canonical points
+
+    def spread_limit_for(self, instrument: str, price: float = 0.0, spec: Optional[InstrumentSpec] = None) -> float:
+        """Maximum spread (canonical points) AEGIS accepts for ``instrument``."""
+        if instrument in self.spread_limits:
+            return float(self.spread_limits[instrument])
+        if instrument == "XAUUSD":
+            return float(self.spread_limit_xau_points)
+        if instrument == "BTCUSD":
+            return float(self.spread_limit_btc_points)
+        spec = spec or get_spec(instrument)
+        kind, val = SPREAD_CLASS_DEFAULTS.get(spec.asset_class if spec else "other", ("fraction", 0.0005))
+        if kind == "points":
+            return val
+        point = spec.point if spec else 0.01
+        return max(1.0, round(abs(price) * val / point, 1)) if price else float("inf")
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -62,6 +86,12 @@ class RiskRules:
             errs.append("Max entry drift must be between 0.05R and 1R.")
         if not 60 <= int(merged["max_bar_age_s"]) <= 3600:
             errs.append("Max bar age must be between 60 and 3600 seconds.")
+        for sym, v in (merged.get("spread_limits") or {}).items():
+            try:
+                if float(v) <= 0:
+                    errs.append(f"Spread limit for {sym} must be positive.")
+            except (TypeError, ValueError):
+                errs.append(f"Spread limit for {sym} must be a number.")
         return errs
 
     def update(self, values: dict) -> list[str]:
@@ -71,7 +101,7 @@ class RiskRules:
         for k, v in values.items():
             if hasattr(self, k):
                 cur = getattr(self, k)
-                setattr(self, k, v if isinstance(cur, list) else type(cur)(v))
+                setattr(self, k, v if isinstance(cur, (list, dict)) else type(cur)(v))
         return []
 
 
@@ -130,6 +160,20 @@ class GuardianState:
     recent_signals: dict[str, float] = field(default_factory=dict)  # signal_id / level key -> ts
     processed_ids: set[str] = field(default_factory=set)
 
+    def to_dict(self, now: Optional[float] = None) -> dict:
+        """Persisted form (the kill switch is stored globally, not here). Old cooldowns are pruned."""
+        now = now or time.time()
+        recent = {k: v for k, v in self.recent_signals.items() if now - v < 2 * 86400}
+        return {"day_start_equity": self.day_start_equity, "day_key": self.day_key, "recent_signals": recent,
+                "processed_ids": sorted(self.processed_ids)[-3000:]}
+
+    @classmethod
+    def from_dict(cls, d: Optional[dict]) -> "GuardianState":
+        d = d or {}
+        return cls(day_start_equity=float(d.get("day_start_equity", 0.0) or 0.0), day_key=str(d.get("day_key", "")),
+                   recent_signals={k: float(v) for k, v in (d.get("recent_signals") or {}).items()},
+                   processed_ids=set(d.get("processed_ids") or []))
+
 
 def evaluate_scalper(
     rules: RiskRules,
@@ -144,6 +188,7 @@ def evaluate_scalper(
     bar_age_s: Optional[float],
     bar_seconds: int,
     volume: float,
+    price: float = 0.0,
 ) -> list[Check]:
     """Guardrails for the random TEST scalper. It is a demonstration, so it may only ever trade a DEMO account
     (or the paper engine), with a tiny fixed lot, one trade per symbol at a time."""
@@ -151,7 +196,7 @@ def evaluate_scalper(
     demo_ok = account_mode in (None, "DEMO")
     checks.append(Check("Demo account only", demo_ok, f"{account_mode or 'paper'} account" if demo_ok else
                         f"{account_mode} account: the random test strategy never trades real money"))
-    limit = rules.spread_limit_xau_points if instrument == "XAUUSD" else rules.spread_limit_btc_points
+    limit = rules.spread_limit_for(instrument, price)
     checks.append(Check("Spread", spread_points <= limit, f"{spread_points:.0f} pts (limit {limit:.0f})"))
     dd = max(0.0, (state.day_start_equity - equity) / state.day_start_equity * 100) if state.day_start_equity > 0 else 0.0
     checks.append(Check("Daily drawdown", dd < rules.daily_drawdown_kill_pct, f"{dd:.2f}% today (kill at {rules.daily_drawdown_kill_pct}%)"))
@@ -205,7 +250,7 @@ def evaluate(
     bias_ok = analyst_bias != "NO_TRADE"
     checks.append(Check("Analyst bias", bias_ok, "Analyst returned NO_TRADE." if not bias_ok else analyst_bias))
 
-    limit = rules.spread_limit_xau_points if instrument == "XAUUSD" else rules.spread_limit_btc_points
+    limit = rules.spread_limit_for(instrument, entry, spec)
     checks.append(Check("Spread", spread_points <= limit, f"{spread_points:.0f} pts (limit {limit:.0f})"))
 
     dd = 0.0

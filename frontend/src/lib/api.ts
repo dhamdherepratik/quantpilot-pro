@@ -20,3 +20,5 @@ export async function api<T = Record<string, unknown>>(path: string, init?: Requ
 
 export const post = <T = Record<string, unknown>>(path: string, json: unknown = {}) => api<T>(path, { method: "POST", json });
 export const put = <T = Record<string, unknown>>(path: string, json: unknown = {}) => api<T>(path, { method: "PUT", json });
+export const patch = <T = Record<string, unknown>>(path: string, json: unknown = {}) => api<T>(path, { method: "PATCH", json });
+export const del = <T = Record<string, unknown>>(path: string) => api<T>(path, { method: "DELETE" });

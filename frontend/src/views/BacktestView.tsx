@@ -3,10 +3,10 @@ import { useEffect, useState } from "react";
 import { useStore } from "../store/useStore";
 import { Glass } from "../components/Glass";
 import { CountUp, EquityCurve } from "../components/Metrics";
-import { post } from "../lib/api";
+import { api, post } from "../lib/api";
 import { maybeSocialToast } from "../lib/live";
-import { usd } from "../lib/format";
-import type { BacktestResult, Instrument } from "../lib/types";
+import { registerDigits, usd } from "../lib/format";
+import type { BacktestResult, Instrument, InstrumentEntry } from "../lib/types";
 
 function Heatmap({ rows }: { rows: BacktestResult["monthly"] }) {
   if (!rows.length) return <p className="text-sm text-slate-500">No closed trades in this window.</p>;
@@ -30,7 +30,20 @@ function Heatmap({ rows }: { rows: BacktestResult["monthly"] }) {
 }
 
 export function BacktestView() {
-  const [instrument, setInstrument] = useState<Instrument>("XAUUSD");
+  const activeStrategy = useStore((s) => s.deployments.find((d) => d.status === "active")?.strategy ?? "liquidity_sweep");
+  const strategyInfo = useStore((s) => s.strategyInfo);
+  const [strategy, setStrategy] = useState(activeStrategy);
+  const strat = strategyInfo.find((x) => x.key === strategy);
+  const [catalog, setCatalog] = useState<InstrumentEntry[]>([]);
+  useEffect(() => {
+    if (strat?.instruments.length) { setCatalog([]); return; }
+    api<{ instruments: InstrumentEntry[] }>(`/api/instruments?strategy=${encodeURIComponent(strategy)}`)
+      .then((r) => { registerDigits(r.instruments); setCatalog(r.instruments.filter((i) => i.allowed)); })
+      .catch(() => setCatalog([]));
+  }, [strategy, strat?.instruments.length]);
+  const allowed: Instrument[] = strat?.instruments.length ? strat.instruments : catalog.map((c) => c.canonical);
+  const [instrument, setInstrument] = useState<Instrument>(allowed[0] ?? "XAUUSD");
+  useEffect(() => { if (allowed.length && !allowed.includes(instrument)) setInstrument(allowed[0]); }, [allowed.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
   const [days, setDays] = useState(45);
   const [seed, setSeed] = useState(42);
   const [running, setRunning] = useState(false);
@@ -43,7 +56,11 @@ export function BacktestView() {
     setRunning(true);
     useStore.getState().set({ backtestProgress: 0 });
     try {
-      const r = await post<BacktestResult & { ok: boolean }>("/api/backtest", { instrument, days, seed });
+      const r = await post<BacktestResult & { ok: boolean; message?: string }>("/api/backtest", { instrument, days, seed, strategy });
+      if (!r.ok) {
+        useStore.getState().pushToast({ level: "warning", title: "Backtest not run", message: r.message ?? "" });
+        return;
+      }
       setRes(r);
       setReplay(0);
       maybeSocialToast();
@@ -75,15 +92,35 @@ export function BacktestView() {
 
   return (
     <div className="h-full space-y-3 overflow-y-auto pb-2">
-      <Glass className="p-4" title="Backtest Lab · same Hunter + Guardian rules as live" glow="violet">
+      <Glass className="p-4" title="Backtest Lab · same strategy + Guardian rules as live" glow="violet">
         <div className="mt-3 flex flex-wrap items-end gap-4">
+          <label>
+            <div className="label mb-1">Strategy</div>
+            <select className="input py-1.5 [&>option]:bg-slate-900" value={strategy} onChange={(e) => setStrategy(e.target.value)}>
+              {strategyInfo.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+              {!strategyInfo.length && <option value={strategy}>{strategy}</option>}
+            </select>
+          </label>
           <div>
             <div className="label mb-1">Instrument</div>
-            <div className="flex gap-1.5">
-              {(["XAUUSD", "BTCUSD"] as Instrument[]).map((i) => (
-                <button key={i} onClick={() => setInstrument(i)} className={`rounded-lg px-3 py-1.5 text-xs ${instrument === i ? "bg-violet-500/20 text-white shadow-violet" : "btn-ghost"}`}>{i}</button>
-              ))}
-            </div>
+            {allowed.length <= 6 ? (
+              <div className="flex gap-1.5">
+                {allowed.map((i) => (
+                  <button key={i} onClick={() => setInstrument(i)} className={`rounded-lg px-3 py-1.5 text-xs ${instrument === i ? "bg-violet-500/20 text-white shadow-violet" : "btn-ghost"}`}>{i}</button>
+                ))}
+              </div>
+            ) : (
+              <select className="input py-1.5 [&>option]:bg-slate-900" value={instrument} onChange={(e) => setInstrument(e.target.value)}>
+                {["forex", "metal", "crypto", "index", "other"].map((cls) => {
+                  const rows = catalog.filter((c) => c.asset_class === cls);
+                  return rows.length ? (
+                    <optgroup key={cls} label={cls === "metal" ? "Metals" : cls[0].toUpperCase() + cls.slice(1)}>
+                      {rows.map((c) => <option key={c.canonical} value={c.canonical}>{c.canonical} · {c.description}</option>)}
+                    </optgroup>
+                  ) : null;
+                })}
+              </select>
+            )}
           </div>
           <label className="w-56">
             <div className="label mb-1">Days of history: <span className="num text-white">{days}</span></div>

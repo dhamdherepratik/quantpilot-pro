@@ -3,9 +3,22 @@ export const usd = (v: number, digits = 2) =>
 
 export const signed = (v: number, digits = 2) => `${v >= 0 ? "+" : "-"}${Math.abs(v).toFixed(digits)}`;
 
+/** Known price digits per canonical instrument (filled from the broker catalogs the UI loads). */
+const DIGITS: Record<string, number> = { XAUUSD: 2, XAGUSD: 3, BTCUSD: 1, ETHUSD: 2 };
+export const registerDigits = (rows: { canonical: string; digits: number }[]) => {
+  for (const r of rows) if (r.canonical && Number.isFinite(r.digits)) DIGITS[r.canonical] = r.digits;
+};
+
+export function digitsFor(instrument: string | undefined, v: number): number {
+  if (instrument && DIGITS[instrument] != null) return DIGITS[instrument];
+  if (instrument && /^[A-Z]{6}$/.test(instrument) && !/^(XAU|XAG|BTC|ETH)/.test(instrument)) return instrument.endsWith("JPY") ? 3 : 5;
+  const a = Math.abs(v);
+  return a >= 1000 ? 2 : a >= 10 ? 3 : a >= 1 ? 4 : 6;
+}
+
 export const px = (v: number | null | undefined, instrument?: string) => {
   if (v == null || !Number.isFinite(v)) return "—";
-  const d = instrument === "BTCUSD" ? 1 : 2;
+  const d = digitsFor(instrument, v);
   return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 };
 

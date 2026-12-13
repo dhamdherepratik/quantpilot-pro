@@ -12,6 +12,7 @@ export function CommandPalette() {
   const set = useStore((s) => s.set);
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
+  const watch = useStore((s) => s.watchInstruments);
 
   const cmds: Cmd[] = useMemo(() => {
     const st = useStore.getState;
@@ -24,8 +25,10 @@ export function CommandPalette() {
       { id: "j", label: "Go to Journal", hint: "View", run: go("journal") },
       { id: "st", label: "Go to Settings & Guardrails", hint: "View", run: go("settings") },
       { id: "demo", label: "Run Demo Scenario", hint: "Action", run: () => void post("/api/demo/scenario", {}) },
-      { id: "xau", label: "Switch instrument: XAUUSD", hint: "Market", run: () => st().set({ instrument: "XAUUSD" }) },
-      { id: "btc", label: "Switch instrument: BTCUSD", hint: "Market", run: () => st().set({ instrument: "BTCUSD" }) },
+      ...watch.map((i) => ({ id: `i-${i}`, label: `Switch instrument: ${i}`, hint: "Market", run: () => st().set({ instrument: i }) })),
+      { id: "sys-restart", label: "Restart engine (keeps all data)", hint: "System", run: () => void post("/api/system/restart", {}) },
+      { id: "strats", label: "Manage strategies", hint: "Settings", run: () => st().set({ view: "settings", settingsTab: "strategies", paletteOpen: false }) },
+      { id: "accts", label: "Manage broker accounts", hint: "Settings", run: () => st().set({ view: "settings", settingsTab: "accounts", paletteOpen: false }) },
       { id: "mode", label: "Toggle Beginner / Pro", hint: "Display", run: () => st().toggle("beginner") },
       { id: "snd", label: "Toggle sound", hint: "Display", run: () => st().toggle("sound") },
       { id: "2d", label: "Toggle 2D (low-power) mode", hint: "Display", run: () => st().toggle("force2D") },
@@ -34,7 +37,7 @@ export function CommandPalette() {
       { id: "yt", label: "Subscribe on YouTube", hint: "Support", run: () => openSocial("youtube") },
       { id: "ig", label: "Follow on Instagram", hint: "Support", run: () => openSocial("instagram") },
     ];
-  }, []);
+  }, [watch]);
 
   const list = cmds.filter((c) => c.label.toLowerCase().includes(q.toLowerCase()));
 

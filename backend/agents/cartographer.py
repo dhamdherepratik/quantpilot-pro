@@ -1,9 +1,7 @@
-"""Cartographer: maps liquidity pools (PDH/PDL, Asian range, 4H swings, equal highs/lows)."""
+"""Cartographer: prepares the strategy's context (for the Liquidity Sweep: PDH/PDL, Asian range, 4H swings, equal highs/lows)."""
 from __future__ import annotations
 
 from ..core.models import AgentResult, AgentStatus
-from ..core.scalper import TEST
-from ..core.strategy import map_liquidity
 from .base import Agent, CycleContext
 
 
@@ -12,14 +10,16 @@ class CartographerAgent(Agent):
     role = "Liquidity Mapper"
 
     def _run(self, ctx: CycleContext) -> AgentResult:
-        if ctx.strategy == TEST:
-            return AgentResult(agent=self.name, status=AgentStatus.SKIP,
-                               summary="Test strategy: no liquidity map needed (direction is random).")
-        df5 = ctx.frames["5M"]
-        # map from history that excludes the live sweep window so the sweep cannot redefine its own level
-        hist = df5.iloc[-864:-(ctx.services.params.confirm_candles + 1)]
-        ctx.levels = map_liquidity(hist, ctx.instrument, ctx.services.params)
-        price = float(df5["close"].iloc[-1])
+        strat = ctx.plugin
+        df = ctx.frames["base"]
+        ctx.prep = strat.prepare(df, len(df) - 1, ctx.instrument, ctx.params, mode="live") or {}
+        if "levels" not in ctx.prep:
+            if ctx.prep.get("summary"):
+                return AgentResult(agent=self.name, status=AgentStatus.OK, confidence=1.0, summary=str(ctx.prep["summary"]),
+                                   data={k: v for k, v in ctx.prep.items() if isinstance(v, (int, float, str, bool))})
+            return AgentResult(agent=self.name, status=AgentStatus.SKIP, summary=f"{strat.label}: no context map needed.")
+        ctx.levels = ctx.prep["levels"]
+        price = float(df["close"].iloc[-1])
         above = [lv for lv in ctx.levels if lv.price > price]
         below = [lv for lv in ctx.levels if lv.price < price]
         nearest = []

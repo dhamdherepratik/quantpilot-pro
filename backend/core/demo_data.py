@@ -1,4 +1,4 @@
-"""Synthetic XAUUSD / BTCUSD 5M market with session-aware volatility and planted liquidity sweeps.
+"""Synthetic 5M markets (XAUUSD, BTCUSD and every built-in forex / crypto symbol) with session-aware volatility and planted liquidity sweeps.
 
 The generator is stateful: it pre-rolls history, then emits one new candle per
 orchestrator cycle. Each trading day it plans one stop-hunt against the Asian
@@ -9,10 +9,12 @@ from __future__ import annotations
 import logging
 import random
 import time
+import zlib
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
 from .indicators import SPECS, session_for
+from .instruments import BUILTIN
 
 log = logging.getLogger("quantpilot.demo")
 
@@ -56,9 +58,10 @@ class DemoMarket:
 
     def __post_init__(self) -> None:
         self._asia: dict[int, tuple[float, float, int]] = {}
-        self.rng = random.Random(self.seed + (0 if self.instrument == "XAUUSD" else 1000))
-        self.cfg = BASE[self.instrument]
+        self.rng = random.Random(self.seed + _seed_offset(self.instrument))
+        self.cfg = _config(self.instrument)
         self.spec = SPECS[self.instrument]
+        self._legacy = self.instrument in BASE  # XAUUSD/BTCUSD keep the original generator (backtest parity)
         now = (self.end_ts or int(time.time())) // FIVE_MIN * FIVE_MIN
         start = now - self.history_days * 86400
         # align start to midnight UTC so day structure is clean
@@ -90,7 +93,9 @@ class DemoMarket:
         return d * self.spec.pip_size if self.instrument == "XAUUSD" else level * d / 100.0
 
     def _margin(self, level: float) -> float:
-        return 3 * self.spec.pip_size if self.instrument == "XAUUSD" else level * 0.0006
+        if self.instrument == "XAUUSD":
+            return 3 * self.spec.pip_size
+        return level * (0.0006 if self._legacy else self.cfg["vol"] * 0.5)
 
     def _asia_range(self, day_start: int) -> Optional[tuple[float, float]]:
         entry = self._asia.get(day_start)
@@ -147,7 +152,10 @@ class DemoMarket:
     def spread_points(self) -> float:
         if self.instrument == "XAUUSD":
             return float(self.rng.randint(16, 30))
-        return float(self.rng.randint(1200, 2400))
+        if self.instrument == "BTCUSD":
+            return float(self.rng.randint(1200, 2400))
+        lo, hi = self.spec.demo_spread_points
+        return float(self.rng.randint(int(lo), max(int(lo), int(hi))))
 
     # ------------------------------------------------------------ generation
     def _maybe_plan(self, t: int, day_start: int, sess: str) -> None:
@@ -254,20 +262,74 @@ class DemoMarket:
         return self._mk(t, o, h, lo, c, self._volume(1.3))
 
 
-class DemoFeed:
-    """Holds one DemoMarket per instrument and exposes Scout-friendly accessors."""
+def _seed_offset(instrument: str) -> int:
+    if instrument == "XAUUSD":
+        return 0
+    if instrument == "BTCUSD":
+        return 1000
+    return 2000 + zlib.crc32(instrument.encode()) % 100000
 
-    def __init__(self, instruments: tuple[str, ...], seed: int = 7) -> None:
-        self.markets = {s: DemoMarket(s, seed=seed) for s in instruments}
+
+def _config(instrument: str) -> dict[str, float]:
+    if instrument in BASE:
+        return BASE[instrument]
+    spec = BUILTIN.get(instrument) or SPECS[instrument]
+    vol = spec.demo_vol or 0.0005
+    return {"price": spec.demo_price or 100.0, "vol": vol, "depth_lo": vol * 100 * 1.2, "depth_hi": vol * 100 * 2.6,
+            "vol_base": 500}
+
+
+def demo_supported(instrument: str) -> bool:
+    """True when the Demo feed can synthesize this instrument."""
+    return instrument in BASE or (instrument in BUILTIN and BUILTIN[instrument].demo_price > 0)
+
+
+class DemoFeed:
+    """One synthetic DemoMarket per instrument, created on first use and kept on one shared clock."""
+
+    def __init__(self, instruments: tuple[str, ...] = ("XAUUSD", "BTCUSD"), seed: int = 7, history_days: int = 9) -> None:
+        self.seed = seed
+        self.history_days = history_days
+        self.markets: dict[str, DemoMarket] = {}
+        for s in instruments:
+            self.markets[s] = self._new(s, None)
+
+    def _new(self, instrument: str, end_ts: Optional[int]) -> DemoMarket:
+        return DemoMarket(instrument, seed=self.seed, history_days=self.history_days,
+                          max_candles=max(6000, self.history_days * 288 + 2000), end_ts=end_ts)
+
+    def clock(self) -> int:
+        """Open time of the newest synthetic bar (all markets share it)."""
+        m = next(iter(self.markets.values()))
+        return int(m.candles[-1]["time"])
+
+    def market(self, instrument: str) -> DemoMarket:
+        m = self.markets.get(instrument)
+        if m is None:
+            if not demo_supported(instrument):
+                raise KeyError(f"No synthetic Demo market for {instrument}.")
+            # pre-roll so the newest bar has the same open time as the other markets
+            m = self._new(instrument, (self.clock() + FIVE_MIN) if self.markets else None)
+            self.markets[instrument] = m
+        return m
+
+    def has(self, instrument: str) -> bool:
+        return demo_supported(instrument)
 
     def advance(self) -> dict[str, dict]:
-        return {s: m.step() for s, m in self.markets.items()}
+        return {s: m.step() for s, m in list(self.markets.items())}
 
     def candles(self, instrument: str, n: int = 2500) -> list[dict]:
-        return self.markets[instrument].candles[-n:]
+        return self.market(instrument).candles[-n:]
 
     def spread_points(self, instrument: str) -> float:
-        return self.markets[instrument].spread_points()
+        return self.market(instrument).spread_points()
 
     def last_price(self, instrument: str) -> float:
-        return self.markets[instrument].candles[-1]["close"]
+        return self.market(instrument).candles[-1]["close"]
+
+    def price_or_none(self, instrument: str) -> Optional[float]:
+        try:
+            return self.last_price(instrument)
+        except KeyError:
+            return None

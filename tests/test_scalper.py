@@ -8,7 +8,8 @@ import time
 from backend.config import Settings
 from backend.core.events import EventHub
 from backend.core.indicators import to_frame
-from backend.core.orchestrator import Orchestrator, Services
+from backend.core.engine import Engine
+from backend.strategies import REGISTRY
 from backend.core.risk import GuardianState, RiskRules, evaluate_scalper
 from backend.core.scalper import TEST, ScalperParams, random_setup
 
@@ -53,42 +54,51 @@ class FakeMT5Bars(FakeMT5):
         return bars
 
 
+def _desk(tmp_path, mt5, **over) -> Engine:
+    s = dataclasses.replace(Settings(), db_path=str(tmp_path / "qp.db"), demo_mode=False, mt5_login=1, mt5_password="x",
+                            mt5_server="Test-Demo", mt5_path="", ai_provider="none", **over)
+    e = Engine(s, EventHub(), mt5_module=mt5)
+    e.accounts["mt5-main"].adapter.connect()
+    e.accounts["mt5-main"].adapter.health()
+    return e
+
+
 def test_pipeline_places_random_test_trade_with_tp_sl_and_closes_at_max_hold(tmp_path):
     mt5 = FakeMT5Bars()
-    s = dataclasses.replace(Settings(), db_path=str(tmp_path / "qp.db"), demo_mode=False, mt5_login=1, mt5_password="x",
-                            mt5_server="Test-Demo", mt5_path="", ai_provider="none")
-    svc = Services(s, EventHub(), mt5_module=mt5)
-    svc.mt5.connect()
-    svc.mt5.health()
-    orch = Orchestrator(svc)
-    svc.set_strategy(TEST)
-    assert orch.set_auto_trade(True)["ok"]
-    assert svc.timeframe() == "M1"
-    ctx = orch.run_pipeline("XAUUSD")
+    e = _desk(tmp_path, mt5)
+    res = e.create_deployment(TEST, "mt5-main", ["XAUUSD"])  # activating also switches auto-trading on
+    assert res["ok"], res
+    dep = res["deployment"]["id"]
+    assert e.accounts["mt5-main"].armed
+    assert e.timeframe_for(e.deployments[dep])[0] == "M1"
+    ctx = e.run_pipeline(dep, "XAUUSD")
     assert ctx.outcome == "taken", [(r.agent, r.summary) for r in ctx.trace]
     req = [r for r in mt5.sent if "position" not in r][-1]
     assert req["volume"] == 0.01 and req["sl"] and req["tp"] and req["comment"].startswith("QP|TEST-XAUUSD")
     # one trade per symbol: the next cycle waits while the test trade is open
-    svc.state.mt5_sync = svc.mt5.sync()
-    ctx2 = orch.run_pipeline("XAUUSD")
+    ctx2 = e.run_pipeline(dep, "XAUUSD")
     assert ctx2.outcome != "taken" and any("waiting" in r.summary for r in ctx2.trace)
     # max hold reached -> closed by the bridge
-    meta = svc.mt5.meta[str(ctx.execution["ticket"])]
-    meta["opened_ts"] -= svc.scalper.max_hold_s + 1
-    ev = svc.mt5.manage_positions()
-    assert any(e["type"] == "test_timeout" and e["ok"] for e in ev) and not mt5.positions
+    meta = e.bridge.meta[str(ctx.execution["ticket"])]
+    assert meta["deployment_id"] == dep and meta["strategy"] == TEST and meta["account_id"] == "mt5-main"
+    meta["opened_ts"] -= REGISTRY[TEST].typed(e.deployments[dep]["params"]).max_hold_s + 1
+    ev = e.bridge.manage_positions()
+    assert any(x["type"] == "test_timeout" and x["ok"] for x in ev) and not mt5.positions
 
 
 def test_real_account_never_runs_test_scalper(tmp_path):
+    from backend.config import CONFIRM_PHRASE
+
     mt5 = FakeMT5Bars(trade_mode=2)
-    s = dataclasses.replace(Settings(), db_path=str(tmp_path / "qp.db"), demo_mode=False, mt5_login=1, mt5_password="x",
-                            mt5_server="Test-Live", mt5_path="", ai_provider="none", mt5_mode="live")
-    svc = Services(s, EventHub(), mt5_module=mt5)
-    svc.mt5.connect()
-    svc.mt5.health()
-    svc.mt5.unlock_live(True)
-    orch = Orchestrator(svc)
-    assert orch.set_auto_trade(True)["ok"]  # real strategy may run on an unlocked real account...
-    svc.set_strategy(TEST)
-    ctx = orch.run_pipeline("XAUUSD")
-    assert ctx.outcome == "vetoed" and not [r for r in mt5.sent if "position" not in r]  # ...the test scalper never
+    e = _desk(tmp_path, mt5, mt5_mode="live")
+    assert e.unlock_live("mt5-main", True, CONFIRM_PHRASE)["ok"]
+    assert e.arm_account("mt5-main", True)["ok"]  # real strategies may run on an unlocked real account...
+    res = e.create_deployment(TEST, "mt5-main", ["XAUUSD"])
+    assert not res["ok"] and "paper, demo or testnet" in res["message"]  # ...the test scalper cannot be activated
+    # and even a deployment forced into the database is vetoed by AEGIS
+    dep = {"id": "dep-forced", "strategy": TEST, "account_id": "mt5-main", "instruments": ["XAUUSD"],
+           "params": REGISTRY[TEST].default_params(), "status": "active"}
+    e.db.save_deployment(dep)
+    e.deployments[dep["id"]] = dep
+    ctx = e.run_pipeline("dep-forced", "XAUUSD")
+    assert ctx.outcome == "vetoed" and not [r for r in mt5.sent if "position" not in r]

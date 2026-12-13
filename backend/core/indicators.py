@@ -1,34 +1,13 @@
 """Deterministic market-structure helpers: instrument specs, sessions, swings, resampling."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
 
 
-@dataclass(frozen=True)
-class InstrumentSpec:
-    """Static contract details used for sizing and strategy thresholds."""
-
-    symbol: str
-    pip_size: float  # price units per pip
-    point: float  # price units per broker point
-    contract_size: float  # units per 1.0 lot
-    volume_min: float
-    volume_step: float
-    volume_max: float
-    digits: int
-    sessions_matter: bool
-
-
-SPECS: dict[str, InstrumentSpec] = {
-    # Gold: 1 pip = $0.10, 1 point = $0.01, 1 lot = 100 oz
-    "XAUUSD": InstrumentSpec("XAUUSD", 0.10, 0.01, 100.0, 0.01, 0.01, 50.0, 2, True),
-    # Bitcoin CFD: 1 lot = 1 BTC
-    "BTCUSD": InstrumentSpec("BTCUSD", 1.0, 0.01, 1.0, 0.01, 0.01, 20.0, 2, False),
-}
+from .instruments import SPECS, InstrumentSpec  # noqa: E402,F401  (re-exported: the catalog lives in instruments.py)
 
 # Session windows in UTC hours [start, end)
 SESSIONS_UTC: dict[str, tuple[int, int]] = {

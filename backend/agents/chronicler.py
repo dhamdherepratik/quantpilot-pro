@@ -22,7 +22,10 @@ class ChroniclerAgent(Agent):
         summary = next((r.summary for r in reversed(ctx.trace) if r.status in (AgentStatus.VETO, AgentStatus.ERROR)), None)
         if outcome == "taken":
             summary = next((r.summary for r in ctx.trace if r.agent == "Executioner"), "Trade taken")
-        row_id = ctx.services.db.log_decision(ctx.instrument, ctx.setup.signal_id, outcome, summary or outcome, trace)
+        dep = ctx.deployment or {}
+        acc = getattr(ctx.account, "id", None)
+        row_id = ctx.services.db.log_decision(ctx.instrument, ctx.setup.signal_id, outcome, summary or outcome, trace,
+                                              account_id=acc, deployment_id=dep.get("id"), strategy=ctx.strategy)
         return AgentResult(agent=self.name, status=AgentStatus.OK, confidence=1.0,
                            summary=f"Journaled #{row_id}: {outcome.upper()} · {ctx.setup.signal_id}",
                            data={"journal_id": row_id, "outcome": outcome})

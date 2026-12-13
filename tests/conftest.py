@@ -1,6 +1,7 @@
 """Shared fixtures: synthetic candle builders and a fake MetaTrader5 module."""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ["QP_SECRETS_BACKEND"] = "file"  # tests never touch the OS credential store
 
 
 def make_candles(n: int = 120, start: int = 1_767_258_000, price: float = 2650.0, step: float = 0.3) -> list[dict]:

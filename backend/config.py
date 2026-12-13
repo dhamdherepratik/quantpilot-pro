@@ -51,6 +51,9 @@ class Settings:
     anthropic_model: str = field(default_factory=lambda: os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip())
     analyst_timeout_s: float = field(default_factory=lambda: _float("ANALYST_TIMEOUT_S", 30.0))
 
+    # Real-money orders stay hard-disabled unless TRADING_MODE=live (any broker) or MT5_MODE=live (MT5 only) is set,
+    # AND live trading is unlocked per account in Settings with the typed confirmation phrase.
+    trading_mode: str = field(default_factory=lambda: os.getenv("TRADING_MODE", "demo_only").strip().lower())
     mt5_mode: str = field(default_factory=lambda: os.getenv("MT5_MODE", "demo_only").strip().lower())
     mt5_login: int = field(default_factory=lambda: _int("MT5_LOGIN", 0))
     mt5_password: str = field(default_factory=lambda: os.getenv("MT5_PASSWORD", ""), repr=False)
@@ -69,11 +72,13 @@ class Settings:
         return (
             f"Settings(demo_mode={self.demo_mode}, ai_provider={self.ai_provider}, "
             f"deepseek_key_set={bool(self.deepseek_api_key)}, anthropic_key_set={bool(self.anthropic_api_key)}, "
-            f"mt5_mode={self.mt5_mode}, mt5_server={self.mt5_server!r})"
+            f"trading_mode={self.trading_mode}, mt5_mode={self.mt5_mode}, mt5_server={self.mt5_server!r})"
         )
 
 
 settings = Settings()
 
+# Instruments of the original desk: the Demo feed's always-on markets and the default chart list. Any instrument of
+# the built-in catalog (backend/core/instruments.py) or of a connected broker can be traded.
 INSTRUMENTS: tuple[str, ...] = ("XAUUSD", "BTCUSD")
 CONFIRM_PHRASE = "I UNDERSTAND THE RISK"

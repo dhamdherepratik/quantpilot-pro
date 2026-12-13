@@ -38,19 +38,23 @@ class LiquidityLevel(BaseModel):
 
 
 class Setup(BaseModel):
-    """A rule-based sweep candidate produced by the Hunter (exact numbers)."""
+    """A rule-based candidate produced by the Hunter (exact numbers), for any strategy."""
 
     signal_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    strategy: str = "liquidity_sweep"
     instrument: str
     direction: Literal["LONG", "SHORT"]
-    level: LiquidityLevel
-    sweep_time: int
+    # the level the setup trades from (its name is also the Guardian's cooldown key)
+    level: LiquidityLevel = Field(default_factory=lambda: LiquidityLevel(name="SIGNAL", price=0.0, side="low"))
     confirm_time: int
-    sweep_extreme: float
-    extension_depth: float  # pips for XAU, percent for BTC
-    extension_unit: Literal["pips", "pct"]
-    displacement_ratio: float  # body / average body
-    volume_spike: bool
+    # Liquidity Sweep fields; other strategies may leave the defaults
+    sweep_time: int = 0
+    sweep_extreme: float = 0.0
+    extension_depth: float = 0.0  # pips for XAU, percent for BTC
+    extension_unit: Literal["pips", "pct"] = "pips"
+    displacement_ratio: float = 0.0  # body / average body
+    volume_spike: bool = False
+    features: dict[str, Any] = Field(default_factory=dict)  # any numbers the strategy wants to show
     entry_price: float
     stop_loss: float
     take_profit_1: float
@@ -133,6 +137,9 @@ class Position(BaseModel):
     unrealized_pnl: float = 0.0
     tp1_hit: bool = False
     breakeven: bool = False
-    venue: Literal["paper", "mt5"] = "paper"
+    venue: str = "paper"
     ticket: Optional[int] = None
     close_reason: Optional[str] = None
+    account_id: Optional[str] = None
+    deployment_id: Optional[str] = None
+    strategy: Optional[str] = None

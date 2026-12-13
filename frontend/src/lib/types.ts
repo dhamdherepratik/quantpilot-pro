@@ -1,6 +1,6 @@
 export type AgentName = "Scout" | "Cartographer" | "Hunter" | "Analyst" | "Guardian" | "Executioner" | "Chronicler";
 export type AgentStatus = "ok" | "skip" | "veto" | "error";
-export type Instrument = "XAUUSD" | "BTCUSD";
+export type Instrument = string;
 export type ViewId = "constellation" | "chart" | "signals" | "backtest" | "journal" | "settings";
 
 export interface AgentResult {
@@ -13,6 +13,9 @@ export interface AgentResult {
   latency_ms: number;
   instrument?: Instrument;
   cycle_id?: string;
+  deployment_id?: string;
+  account_id?: string;
+  strategy?: string;
 }
 
 export interface Candle { time: number; open: number; high: number; low: number; close: number; volume: number }
@@ -55,6 +58,13 @@ export interface Check { name: string; passed: boolean; detail: string }
 export interface CycleSummary {
   instrument: Instrument;
   cycle_id: string;
+  deployment_id?: string;
+  account_id?: string;
+  strategy?: string;
+  strategy_label?: string;
+  account_label?: string;
+  timeframe?: string;
+  source?: string;
   outcome: "none" | "skipped" | "vetoed" | "taken" | "error";
   ts: number;
   setup: Setup | null;
@@ -68,7 +78,48 @@ export interface CycleSummary {
 export interface Kpis {
   equity: number; balance: number; today_pnl: number; today_pnl_pct: number; win_rate: number; trades: number;
   open_risk: number; open_risk_pct: number; drawdown_pct: number; dd_limit_pct: number; kill_switch: boolean;
+  currency?: string; known?: boolean; accounts?: number;
 }
+
+/** One open position at any venue (paper, MT5, exchanges), as served by the engine. */
+export interface Position {
+  id: string; instrument: string; symbol: string; direction: "LONG" | "SHORT"; volume: number; entry_price: number;
+  price_current: number; stop_loss: number; take_profit: number; take_profit_1: number | null; take_profit_2: number | null;
+  unrealized_pnl: number; ours: boolean; opened_at: number; account_id: string; account_label?: string; venue: string;
+  deployment_id: string | null; strategy: string | null; signal_id: string | null; tp1_hit: boolean; breakeven: boolean;
+}
+
+export interface BrokerMeta { label: string; fields: string[]; secrets: string[]; products: string }
+
+export interface Capabilities {
+  can_short: boolean; native_sl_tp: boolean; partial_close: boolean; position_mode: "hedging" | "netting";
+  timeframes: string[]; has_testnet: boolean; [k: string]: unknown;
+}
+
+export interface AccountInfo {
+  id: string; broker: string; broker_label: string; label: string; enabled: boolean; armed: boolean;
+  environment: string | null; env_label: string; real_money: boolean; connected: boolean; ready: boolean; ready_reason: string;
+  issues: Mt5Issue[]; account: Record<string, any>; caps: Capabilities; config: Record<string, any>;
+  symbol_map: Record<string, string>; secrets: Record<string, string>; data_source: string; data_label: string;
+  live_unlocked: boolean; live_env_allowed: boolean; kpis: Kpis; positions: number; deployments: string[];
+}
+
+export interface DeploymentInfo {
+  id: string; strategy: string; account_id: string; instruments: string[]; params: Record<string, number>;
+  status: "active" | "stopped"; created_at?: number; updated_at?: number;
+  strategy_label: string; account_label: string; broker: string; timeframe: string;
+  state: "running" | "paused" | "stopped"; state_reason: string; open_positions: number; today_pnl: number;
+  demo_only: boolean; info: StrategyInfo;
+}
+
+export interface InstrumentEntry {
+  canonical: string; symbol: string; asset_class: string; description: string; tradable: boolean; note: string;
+  digits: number; point: number; contract_size: number; volume_min: number; volume_step: number; volume_max: number;
+  allowed?: boolean; reason?: string;
+}
+
+export interface KillInfo { engaged: boolean; ts: number; reason: string; pending: string[] }
+export interface KillReport { account_id: string; label: string; closed: string[]; failed: string[] }
 
 export interface PaperPosition {
   id: string; signal_id: string; instrument: Instrument; direction: "LONG" | "SHORT"; volume: number; initial_volume: number;
@@ -110,6 +161,17 @@ export interface Rules {
   min_rr: number; min_confidence: number; spread_limit_xau_points: number; spread_limit_btc_points: number;
   session_filter: boolean; allowed_sessions_xau: string[]; cooldown_minutes: number; news_filter: boolean; news_hours_utc: number[];
   max_entry_drift_r: number; max_bar_age_s: number;
+  spread_limits?: Record<string, number>; [k: string]: unknown;
+}
+
+export interface ParamSpec {
+  default: number; min: number; max: number; step: number; label: string; help: string; integer: boolean; basic: boolean;
+}
+
+/** A registered strategy as served by /api/state: the UI renders pickers and sliders from this. */
+export interface StrategyInfo {
+  key: string; label: string; description: string; timeframe: string; instruments: string[]; asset_classes: string[];
+  demo_only: boolean; uses_ai_judge: boolean; params: Record<string, ParamSpec>; values: Record<string, number>;
 }
 
 export interface ScalperParams { lots: number; take_profit_atr: number; stop_loss_atr: number; max_hold_s: number; atr_period: number }
@@ -124,6 +186,7 @@ export interface Toast { id: number; level: "success" | "info" | "warning" | "er
 
 export interface JournalRow {
   id: number; ts: number; instrument: Instrument; signal_id: string | null; outcome: string; summary: string; trace: AgentResult[];
+  account_id?: string | null; deployment_id?: string | null; strategy?: string | null;
 }
 
 export interface BacktestResult {

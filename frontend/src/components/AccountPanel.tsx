@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from "framer-motion";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useStore } from "../store/useStore";
 import { Glass } from "./Glass";
 import { CountUp, DrawdownGauge, EquityCurve } from "./Metrics";
@@ -40,7 +40,28 @@ function Shield({ state }: { state: "ok" | "veto" | "breach" | "killed" }) {
 }
 
 export function AccountPanel() {
-  const { kpis, equity, agents, beginner, execution, mt5 } = useStore();
+  const { kpis: total, equityCurves, agents, beginner, accounts, focusAccount, set } = useStore();
+  const focus = focusAccount ? accounts.find((a) => a.id === focusAccount) : undefined;
+  const enabled = accounts.filter((a) => a.enabled);
+  const kpis = focus ? { ...focus.kpis, kill_switch: total?.kill_switch ?? focus.kpis.kill_switch } : total;
+  const equity = useMemo(() => {
+    if (focus) return equityCurves[focus.id] ?? [];
+    const ids = enabled.map((a) => a.id);
+    if (ids.length === 1) return equityCurves[ids[0]] ?? [];
+    // total: sum each account's last known equity at every time point
+    const times = Array.from(new Set(ids.flatMap((id) => (equityCurves[id] ?? []).map((p) => p.time)))).sort((a, b) => a - b);
+    const idx: Record<string, number> = {};
+    const last: Record<string, number> = {};
+    return times.map((t) => {
+      for (const id of ids) {
+        const arr = equityCurves[id] ?? [];
+        let i = idx[id] ?? 0;
+        while (i < arr.length && arr[i].time <= t) last[id] = arr[i++].equity;
+        idx[id] = i;
+      }
+      return { time: t, equity: ids.reduce((a, id) => a + (last[id] ?? 0), 0) };
+    });
+  }, [focus, equityCurves, enabled.map((a) => a.id).join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
   const [vetoFlash, setVetoFlash] = useState(false);
   const vetoAt = agents.Guardian.vetoAt;
   useEffect(() => {
@@ -60,7 +81,7 @@ export function AccountPanel() {
   const breach = kpis.drawdown_pct >= kpis.dd_limit_pct;
   const shieldState = kpis.kill_switch ? "killed" : breach ? "breach" : vetoFlash ? "veto" : "ok";
   const pnlColor = kpis.today_pnl >= 0 ? "text-profit" : "text-loss";
-  const acct = execution === "mt5" ? mt5?.account : undefined;
+  const cur = focus?.kpis.currency && !["USD", "USDT", "USDC"].includes(focus.kpis.currency) ? ` ${focus.kpis.currency}` : "";
 
   return (
     <div className="flex flex-col gap-3">
@@ -68,9 +89,16 @@ export function AccountPanel() {
         <div className="flex items-start gap-4">
           <Shield state={shieldState} />
           <div className="min-w-0 flex-1">
-            <div className="label">{acct ? `MT5 · ${acct.login}` : "Paper account"} · AEGIS {shieldState === "ok" ? "armed" : shieldState.toUpperCase()}</div>
+            <div className="flex items-center gap-1.5">
+              <select aria-label="Account shown" value={focus?.id ?? ""} onChange={(e) => set({ focusAccount: e.target.value || null })}
+                className="label max-w-[190px] cursor-pointer truncate bg-transparent outline-none [&>option]:bg-slate-900">
+                <option value="">{enabled.length > 1 ? `All accounts (${enabled.length})` : enabled[0]?.label ?? "Account"}</option>
+                {enabled.length > 1 && enabled.map((a) => <option key={a.id} value={a.id}>{a.label} · {a.env_label}</option>)}
+              </select>
+              <span className="label">· AEGIS {shieldState === "ok" ? "armed" : shieldState.toUpperCase()}</span>
+            </div>
             <div className="mt-1 font-display text-[28px] font-bold leading-none text-white">
-              <CountUp value={kpis.equity} format={(v) => usd(v)} />
+              <CountUp value={kpis.equity} format={(v) => usd(v) + cur} />
             </div>
             <div className={`mt-1.5 text-sm font-semibold ${pnlColor}`}>
               <CountUp value={kpis.today_pnl} format={(v) => `${v >= 0 ? "+" : ""}${usd(v)}`} /> today
@@ -82,7 +110,7 @@ export function AccountPanel() {
           {[
             { k: "Win rate", v: `${kpis.win_rate.toFixed(1)}%`, sub: `${kpis.trades} trades` },
             { k: "Open risk", v: usd(kpis.open_risk, 0), sub: `${kpis.open_risk_pct.toFixed(2)}%` },
-            { k: "Balance", v: usd(kpis.balance, 0), sub: execution === "mt5" ? "MT5" : "paper" },
+            { k: "Balance", v: usd(kpis.balance, 0), sub: focus ? focus.broker_label : enabled.length > 1 ? `${enabled.length} accounts` : enabled[0]?.broker_label ?? "" },
           ].map((x) => (
             <div key={x.k} className="rounded-xl border border-white/[0.06] bg-black/20 px-2.5 py-2">
               <div className="text-[10px] uppercase tracking-wider text-slate-500">{x.k}</div>

@@ -306,7 +306,8 @@ class MT5Bridge:
                 out["account"] = {"login": acc.login, "name": acc.name, "server": acc.server, "currency": acc.currency,
                                   "balance": acc.balance, "equity": acc.equity, "margin_free": getattr(acc, "margin_free", 0.0),
                                   "leverage": getattr(acc, "leverage", 0), "trade_mode": mode,
-                                  "trade_allowed": bool(getattr(acc, "trade_allowed", False))}
+                                  "trade_allowed": bool(getattr(acc, "trade_allowed", False)),
+                                  "margin_mode": int(getattr(acc, "margin_mode", 2) or 0)}
                 if not getattr(acc, "trade_allowed", False):
                     issues.append({"code": "account_trade", "message": "Trading is not allowed for this account.",
                                    "fix": "Log in with the master (trading) password, not the investor password."})
@@ -353,8 +354,20 @@ class MT5Bridge:
         key = lambda n: (len(n), n)  # noqa: E731 - shortest (canonical) names first
         return {"XAUUSD": sorted(xau, key=key)[:12], "BTCUSD": sorted(btc, key=key)[:12]}
 
+    def all_symbols(self) -> list[Any]:
+        """Every symbol the broker offers (MT5 ``symbols_get``), for the instrument catalog."""
+        if not self.connected:
+            return []
+        with self._lock:
+            return list(self.mt5.symbols_get() or [])
+
+    def watch(self, instrument: str, symbol: str) -> None:
+        """Track a symbol in health checks (selected in Market Watch) without persisting a manual mapping."""
+        if symbol and self.symbol_map.get(instrument) != symbol:
+            self.symbol_map[instrument] = symbol
+
     def set_symbol_map(self, mapping: dict[str, str]) -> None:
-        self.symbol_map.update({k: v for k, v in mapping.items() if k in self.DEFAULT_MAP and v})
+        self.symbol_map.update({k: v for k, v in mapping.items() if k and v})
         self.db.kv_set("mt5_symbol_map", self.symbol_map)
 
     def auto_map_symbols(self) -> dict[str, str]:
@@ -380,7 +393,7 @@ class MT5Bridge:
     def enabled_instruments(self) -> list[str]:
         """Instruments whose broker symbol is available (from the last health check)."""
         syms = self.last_health.get("symbols") or {}
-        return [inst for inst in self.DEFAULT_MAP if syms.get(inst)]
+        return [inst for inst in self.symbol_map if syms.get(inst)]
 
     def sym(self, instrument: str) -> str:
         return self.symbol_map.get(instrument, instrument)
@@ -498,7 +511,8 @@ class MT5Bridge:
 
     # ================================================================ order flow
     def place_order(self, *, signal_id: str, instrument: str, direction: str, volume: float, sl: float,
-                    tp1: float, tp2: float, cooldown_s: float = 60.0, extra_meta: Optional[dict] = None) -> OrderResult:
+                    tp1: float, tp2: float, cooldown_s: float = 60.0, extra_meta: Optional[dict] = None,
+                    cooldown_key: Optional[str] = None) -> OrderResult:
         """Place a Guardian-approved market order. Idempotent by signal_id."""
         sym = self.sym(instrument)
         if not self.available or not self.connected:
@@ -509,7 +523,8 @@ class MT5Bridge:
                    "Enable Live in Settings and type the confirmation phrase.")
             self._emit_log("refused", sym, None, None, None, volume, msg)
             return OrderResult(False, msg, symbol=sym)
-        last = self._last_order_ts.get(instrument, 0.0)
+        ckey = cooldown_key or instrument  # per deployment+symbol, so two strategies never block each other
+        last = self._last_order_ts.get(ckey, 0.0)
         if time.time() - last < cooldown_s:
             return OrderResult(False, f"Cooldown: last {instrument} order was {int(time.time() - last)}s ago.", symbol=sym)
 
@@ -547,7 +562,7 @@ class MT5Bridge:
             fill_price = float(getattr(res, "price", 0.0) or price)
             ticket = self._find_position_ticket(sym, signal_id) or int(getattr(res, "order", 0) or 0) or None
             self.db.finish_signal(signal_id, "filled", code, msg, ticket, fill_price)
-            self._last_order_ts[instrument] = time.time()
+            self._last_order_ts[ckey] = time.time()
             self.meta[str(ticket)] = {"signal_id": signal_id, "instrument": instrument, "direction": direction,
                                       "entry": fill_price, "initial_sl": sl_v, "tp1": tp1, "tp2": tp_v,
                                       "initial_volume": vol, "be": False, "tp1_hit": False, "opened_ts": time.time(),

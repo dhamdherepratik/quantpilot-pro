@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { useStore } from "../store/useStore";
+import { latestCycleFor, useStore } from "../store/useStore";
 import { Glass } from "./Glass";
 import { ConfidenceRing } from "./Metrics";
 import { px } from "../lib/format";
@@ -24,8 +24,8 @@ function items(c: CycleSummary, mult: number) {
 /** "Why this trade?": animated checklist, Claude's 3-sentence reasoning and a confidence ring. */
 export function WhyThisTrade({ compact = false }: { compact?: boolean }) {
   const instrument = useStore((s) => s.instrument);
-  const cycle = useStore((s) => s.lastCycle[s.instrument]);
-  const params = useStore((s) => s.params);
+  const cycle = useStore((s) => latestCycleFor(s.lastCycle, s.instrument));
+  const params = useStore((s) => s.deployments.find((d) => d.id === cycle?.deployment_id)?.params);
   const analystMode = useStore((s) => s.analystMode);
   const aiProvider = useStore((s) => s.aiProvider);
   const beginner = useStore((s) => s.beginner);
@@ -35,7 +35,7 @@ export function WhyThisTrade({ compact = false }: { compact?: boolean }) {
       <Glass className="p-4" title={`Why this trade? · ${instrument}`}>
         <div className="mt-3 flex items-center gap-3 text-sm text-slate-400">
           <span className="relative flex h-3 w-3"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-60" /><span className="relative inline-flex h-3 w-3 rounded-full bg-cyan-500" /></span>
-          The Hunter is scanning for a liquidity sweep. Press <b className="text-cyan-200">Run Demo Scenario</b> to see one now.
+          The Hunter is scanning {instrument} for a setup. On Demo data, press <b className="text-cyan-200">Run Demo Scenario</b> to see one now.
         </div>
         <div className="mt-3 space-y-2">{[0, 1, 2].map((i) => <div key={i} className="skeleton h-4 rounded" />)}</div>
       </Glass>
@@ -47,7 +47,7 @@ export function WhyThisTrade({ compact = false }: { compact?: boolean }) {
   const outcomeStyle = { taken: "text-profit border-profit/50 bg-profit/10", vetoed: "text-rose-300 border-loss/50 bg-loss/10",
     skipped: "text-amber-200 border-warn/50 bg-warn/10", error: "text-rose-300 border-loss/50 bg-loss/10", none: "text-slate-300 border-white/10" }[cycle.outcome];
   return (
-    <Glass className="p-4" tilt cursor="Inspect" title={`Why this trade? · ${s.instrument}`}
+    <Glass className="p-4" tilt cursor="Inspect" title={`Why this trade? · ${s.instrument}${cycle.strategy_label ? ` · ${cycle.strategy_label}` : ""}`}
       right={<span className={`chip ${outcomeStyle}`}>{cycle.outcome.toUpperCase()}</span>}>
       <AnimatePresence mode="wait">
         <motion.div key={s.signal_id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="mt-3">

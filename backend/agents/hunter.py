@@ -1,56 +1,36 @@
-"""Hunter: rule-based sweep + displacement detection with exact trade numbers (or the random TEST scalper)."""
+"""Hunter: runs the deployment's strategy rules on the last closed bar and outputs a Setup with exact numbers."""
 from __future__ import annotations
 
-from ..core.indicators import SPECS
 from ..core.models import AgentResult, AgentStatus
-from ..core.scalper import TEST, atr, random_setup
-from ..core.strategy import detect_latest
 from .base import Agent, CycleContext
 
 
 class HunterAgent(Agent):
     name = "Hunter"
-    role = "Sweep Detector"
+    role = "Setup Detector"
 
     def _run(self, ctx: CycleContext) -> AgentResult:
-        if ctx.strategy == TEST:
-            return self._run_test(ctx)
-        setups = detect_latest(ctx.frames["5M"], ctx.instrument, ctx.levels, ctx.services.params)
+        svc = ctx.services
+        strat = ctx.plugin
+        df = ctx.frames["base"]
+        if ctx.resampled:  # Demo: a slower strategy sees each of its bars once, when it closes
+            last_t = int(df["time"].iloc[-1])
+            key = f"{(ctx.deployment or {}).get('id', strat.key)}:{ctx.instrument}"
+            if svc.last_scanned.get(key) == last_t:
+                ctx.halted = True
+                return AgentResult(agent=self.name, status=AgentStatus.SKIP,
+                                   summary=f"Waiting for the next {ctx.timeframe} close.")
+            svc.last_scanned[key] = last_t
+        open_test = svc.has_open_test_trade(ctx.account, ctx.instrument) if strat.demo_only else False
+        dctx = {**ctx.prep, "runtime": {"snapshot": ctx.snapshot or {}, "spread_points": ctx.spread_points,
+                                        "has_open_trade": open_test}}
+        setups = strat.detect(df, len(df) - 1, ctx.instrument, ctx.params, dctx)
         ctx.setups = setups
         if not setups:
             ctx.halted = True
-            return AgentResult(agent=self.name, status=AgentStatus.SKIP, summary="Scanning: no sweep + displacement on the last close.")
-        best = max(setups, key=lambda s: (s.level.strength, s.displacement_ratio))
+            return AgentResult(agent=self.name, status=AgentStatus.SKIP, summary=dctx.get("skip_reason") or strat.scan_message())
+        best = max(setups, key=strat.rank)
         ctx.setup = best
-        unit = "pips" if best.extension_unit == "pips" else "%"
-        return AgentResult(
-            agent=self.name, status=AgentStatus.OK, confidence=min(1.0, best.displacement_ratio / 3),
-            summary=(f"{best.direction} candidate: {best.level.name} {best.level.price:.2f} swept by "
-                     f"{best.extension_depth:g}{unit}, displacement {best.displacement_ratio:.2f}x avg body."),
-            data={"setup": best.model_dump(), "candidates": len(setups)},
-        )
-
-    def _run_test(self, ctx: CycleContext) -> AgentResult:
-        svc = ctx.services
-        if svc.has_open_test_trade(ctx.instrument):
-            ctx.halted = True
-            return AgentResult(agent=self.name, status=AgentStatus.SKIP,
-                               summary="Test strategy: waiting for the open test trade on this symbol to close.")
-        snap = ctx.snapshot or {}
-        point = float(snap.get("point") or SPECS[ctx.instrument].point)
-        spread = float(snap.get("spread_price") or ctx.spread_points * SPECS[ctx.instrument].point)
-        # never closer than the broker's stops level, and comfortably outside the spread
-        min_dist = max(float(snap.get("stops_level") or 0) * point * 1.5, spread * 2)
-        df = ctx.frames["base"]
-        setup = random_setup(df, ctx.instrument, svc.scalper, bid=snap.get("bid"), ask=snap.get("ask"), min_distance=min_dist)
-        if setup is None:
-            ctx.halted = True
-            return AgentResult(agent=self.name, status=AgentStatus.SKIP, summary="Test strategy: not enough bars yet.")
-        ctx.setup = setup
-        a = atr(df, svc.scalper.atr_period)
-        return AgentResult(
-            agent=self.name, status=AgentStatus.OK, confidence=0.5,
-            summary=(f"TEST {setup.direction} (coin flip) @ {setup.entry_price} · TP {setup.take_profit_1} · "
-                     f"SL {setup.stop_loss} · ATR {a:.2f}"),
-            data={"setup": setup.model_dump(), "atr": a, "strategy": TEST},
-        )
+        text, conf = strat.describe(best)
+        return AgentResult(agent=self.name, status=AgentStatus.OK, confidence=max(0.0, min(1.0, conf)), summary=text,
+                           data={"setup": best.model_dump(), "candidates": len(setups), "strategy": strat.key})

@@ -46,7 +46,7 @@ function Constellation2D() {
 function AgentPanel({ name }: { name: AgentName }) {
   const live = useStore((s) => s.agents[name]);
   const beginner = useStore((s) => s.beginner);
-  const timeframe = useStore((s) => s.timeframe);
+  const timeframes = useStore((s) => Array.from(new Set(s.deployments.filter((d) => d.status === "active").map((d) => d.timeframe))).join("/"));
   const set = useStore((s) => s.set);
   const spec = AGENTS.find((a) => a.name === name)!;
   const last = live.last;
@@ -74,7 +74,7 @@ function AgentPanel({ name }: { name: AgentName }) {
         <div>
           <div className="label mb-1.5">Live reasoning {last?.instrument ? `· ${last.instrument}` : ""}</div>
           <div className="rounded-xl border border-white/[0.07] bg-black/30 p-3 text-[13px] leading-relaxed text-slate-100">
-            {last?.summary ?? `Waiting for the next ${timeframe === "M1" ? "1-minute" : "5-minute"} candle close…`}
+            {last?.summary ?? (timeframes ? `Waiting for the next ${timeframes} candle close…` : "No strategy is active. Activate one in Settings → Strategies.")}
           </div>
         </div>
         {!beginner && last && (

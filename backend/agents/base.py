@@ -16,21 +16,27 @@ log = logging.getLogger("quantpilot.agents")
 
 @dataclass
 class CycleContext:
-    """Everything that flows through one orchestrator cycle for one instrument."""
+    """Everything that flows through one engine cycle for one (deployment, instrument)."""
 
     instrument: str
     cycle_id: str
-    services: Any  # backend.core.orchestrator.Services
+    services: Any  # backend.core.engine.Engine
+    deployment: Optional[dict] = None  # the activated strategy (strategy, account, instruments, params)
+    account: Any = None  # backend.core.engine.AccountRuntime the orders go to
+    data: Any = None  # backend.brokers.base.MarketData the candles and quotes come from
     frames: dict[str, pd.DataFrame] = field(default_factory=dict)
     candles: list[dict] = field(default_factory=list)
     spread_points: float = 0.0
     equity: float = 0.0
     tick_value: Optional[float] = None
     tick_size: Optional[float] = None
-    live: bool = False  # True when data comes from MT5 (real clock, real quotes)
-    strategy: str = "liquidity_sweep"  # liquidity_sweep | test_scalper (fixed for the whole cycle)
+    live: bool = False  # True when data comes from a broker (real clock, real quotes)
+    strategy: str = "liquidity_sweep"  # key in backend.strategies.REGISTRY (fixed for the whole cycle)
     bar_seconds: int = 300  # timeframe of the bars this cycle runs on
-    snapshot: dict = field(default_factory=dict)  # MT5 symbol snapshot (bid/ask, volume limits, digits...)
+    timeframe: str = "M5"
+    resampled: bool = False  # True when the strategy's bars were built from faster Demo bars
+    prep: dict = field(default_factory=dict)  # the strategy's prepare() output for this cycle
+    snapshot: dict = field(default_factory=dict)  # broker symbol snapshot (bid/ask, volume limits, digits...)
     levels: list[LiquidityLevel] = field(default_factory=list)
     setups: list[Setup] = field(default_factory=list)
     setup: Optional[Setup] = None
@@ -43,6 +49,18 @@ class CycleContext:
     trace: list[AgentResult] = field(default_factory=list)
     halted: bool = False
     outcome: str = "none"  # none | skipped | vetoed | taken | error
+
+    @property
+    def plugin(self):
+        """The Strategy object running this cycle."""
+        from ..strategies import get
+        return get(self.strategy)
+
+    @property
+    def params(self) -> dict:
+        if self.deployment is not None:
+            return self.deployment.get("params") or self.plugin.default_params()
+        return self.services.params_for(self.strategy)
 
 
 class Agent(ABC):

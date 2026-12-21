@@ -22,7 +22,7 @@ export function JournalView() {
   const [loading, setLoading] = useState(true);
   const [reviewing, setReviewing] = useState(false);
   const beginner = useStore((s) => s.beginner);
-  const cycles = useStore((s) => s.lastCycle);
+  const cycleKey = useStore((s) => Object.values(s.lastCycle).map((c) => c.cycle_id).sort().join(","));
 
   useEffect(() => {
     const q = filter === "all" ? "" : `&outcome=${filter}`;
@@ -30,7 +30,7 @@ export function JournalView() {
       .then((d) => { setRows(d.decisions); setTrades(d.trades); setReviews(d.reviews); })
       .catch(() => undefined)
       .finally(() => setLoading(false));
-  }, [filter, cycles.XAUUSD?.cycle_id, cycles.BTCUSD?.cycle_id]);
+  }, [filter, cycleKey]);
 
   const genReview = async () => {
     setReviewing(true);

@@ -7,7 +7,10 @@ const HOLD_MS = 1400;
 
 /** Big KILL SWITCH with a hold-to-confirm progress ring. Holding again releases it. */
 export function KillSwitch() {
-  const engaged = useStore((s) => s.kpis?.kill_switch ?? false);
+  const engaged = useStore((s) => s.kill?.engaged ?? s.kpis?.kill_switch ?? false);
+  const pending = useStore((s) => s.kill?.pending ?? []);
+  const report = useStore((s) => s.killReport);
+  const accounts = useStore((s) => s.accounts);
   const [progress, setProgress] = useState(0);
   const [closeAll, setCloseAll] = useState(true);
   const raf = useRef(0);
@@ -63,7 +66,23 @@ export function KillSwitch() {
       </motion.button>
       <div className="min-w-0 text-xs text-slate-400">
         <div className={`font-semibold ${engaged ? "text-rose-300" : "text-slate-200"}`}>{engaged ? "All new orders blocked" : "Emergency stop"}</div>
-        <p className="mt-1 leading-snug">Stops new orders immediately{closeAll ? " and closes every QUANT PILOT position (magic number)" : ""}.</p>
+        <p className="mt-1 leading-snug">Stops new orders on every account{closeAll && !engaged ? " and closes every QUANT PILOT position (manual trades untouched)" : ""}.</p>
+        {engaged && report.length > 0 && (
+          <ul className="mt-1.5 space-y-0.5 text-[11px]">
+            {report.map((r) => (
+              <li key={r.account_id}>
+                <span className="text-slate-300">{r.label}:</span>{" "}
+                <span className="text-emerald-300">{r.closed.length} closed</span>
+                {r.failed.length > 0 && <span className="text-rose-300" title={r.failed.join("\n")}> · {r.failed.length} failed</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {engaged && pending.length > 0 && (
+          <p className="mt-1 text-[11px] text-amber-200">
+            Still closing on {pending.map((id) => accounts.find((a) => a.id === id)?.label ?? id).join(", ")}: retrying every few seconds.
+          </p>
+        )}
         {!engaged && (
           <label className="mt-2 flex items-center gap-2">
             <input type="checkbox" checked={closeAll} onChange={(e) => setCloseAll(e.target.checked)} className="accent-rose-500" />

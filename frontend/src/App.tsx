@@ -17,6 +17,7 @@ import { AccountPanel } from "./components/AccountPanel";
 import { WhyThisTrade } from "./components/WhyThisTrade";
 import { ConstellationView } from "./views/ConstellationView";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { SwitchStrategyModal } from "./components/SwitchStrategyModal";
 import type { ViewId } from "./lib/types";
 
 const ChartView = lazy(() => import("./views/ChartView").then((m) => ({ default: m.ChartView })));
@@ -27,14 +28,15 @@ const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ de
 
 function Banner() {
   const banner = useStore((s) => s.banner);
-  const dataSource = useStore((s) => s.dataSource);
+  const mode = useStore((s) => s.mode);
+  const watch = useStore((s) => s.watchInstruments);
   const analyst = useStore((s) => s.analystMode);
   const provider = useStore((s) => s.aiProvider);
   const wsConnected = useStore((s) => s.wsConnected);
   const judge = analyst === "mock" ? " · AI judge: rule-based (add DEEPSEEK_API_KEY to .env for AI)" : ` · AI judge: ${provider}`;
   const text = !wsConnected
     ? "Connecting to the QUANT PILOT backend…"
-    : banner ?? (dataSource === "demo" ? `DEMO MODE · synthetic XAUUSD/BTCUSD replay · paper trading · log in to MT5 in Settings for live charts${judge}` : null);
+    : banner ?? (mode === "DEMO" ? `DEMO MODE · synthetic ${watch.slice(0, 4).join("/")}${watch.length > 4 ? "…" : ""} replay · paper trading · add a broker account in Settings for live prices${judge}` : null);
   if (!text) return null;
   return (
     <div className={`flex h-7 items-center justify-center gap-2 border-b text-[11.5px] ${banner || !wsConnected ? "border-warn/30 bg-warn/10 text-amber-100" : "border-cyan-neon/15 bg-cyan-500/[0.06] text-cyan-100/90"}`}>
@@ -58,11 +60,13 @@ function View({ id }: { id: ViewId }) {
 function Desk() {
   const view = useStore((s) => s.view);
   const instrument = useStore((s) => s.instrument);
+  const chartSource = useStore((s) => s.chartSource);
+  const chartTf = useStore((s) => s.chartTf);
   const rail = useRef<HTMLDivElement>(null);
   useLenis(rail);
   useEffect(() => {
-    loadCandles(instrument).catch(() => undefined);
-  }, [instrument]);
+    loadCandles(instrument, chartSource, chartTf).catch(() => undefined);
+  }, [instrument, chartSource, chartTf]);
   return (
     <motion.div className="flex h-full flex-col" initial={{ opacity: 0, scale: 1.04, filter: "blur(8px)" }} animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
       transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1] }}>
@@ -111,6 +115,7 @@ export default function App() {
       <Confetti />
       <CommandPalette />
       <SupportModal />
+      <SwitchStrategyModal />
       <Onboarding />
       <Cursor />
     </div>

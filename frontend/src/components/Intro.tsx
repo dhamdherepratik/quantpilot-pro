@@ -86,7 +86,7 @@ export function Intro() {
           BY {SOCIAL.creator.toUpperCase()} · {SOCIAL.brand}
         </p>
         <p className="qp-sub mt-2 max-w-md text-center text-xs text-slate-500">
-          Seven AI agents hunting liquidity sweeps on XAUUSD &amp; BTCUSD. Paper trading by default.
+          Seven AI agents hunting setups on forex, metals &amp; crypto. Paper trading by default.
         </p>
         <div className="qp-cta mt-10">
           <Magnetic onClick={launch} cursor="Launch" className="btn-primary rounded-2xl px-9 py-4 text-base tracking-wider" data-testid="launch">

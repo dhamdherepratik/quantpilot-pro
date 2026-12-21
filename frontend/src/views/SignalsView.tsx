@@ -5,41 +5,60 @@ import { Glass } from "../components/Glass";
 import { Mt5ExecutionLog, Mt5StatusCard } from "../components/Mt5Panels";
 import { api, post } from "../lib/api";
 import { dateTime, px, usd } from "../lib/format";
-import type { JournalRow, Mt5Position, PaperPosition } from "../lib/types";
-
-const isPaper = (p: PaperPosition | Mt5Position): p is PaperPosition => "entry_price" in p;
+import type { JournalRow, Position } from "../lib/types";
 
 function Positions() {
-  const positions = useStore((s) => s.positions);
-  const execution = useStore((s) => s.execution);
-  const close = async (p: PaperPosition | Mt5Position) => {
-    if (isPaper(p)) await post(`/api/paper/close/${p.id}`);
-    else await post(`/api/mt5/close/${p.ticket}`);
+  const all = useStore((s) => s.positions);
+  const accounts = useStore((s) => s.accounts);
+  const strategyInfo = useStore((s) => s.strategyInfo);
+  const [acc, setAcc] = useState("");
+  const [strat, setStrat] = useState("");
+  const positions = all.filter((p) => (!acc || p.account_id === acc) && (!strat || (strat === "manual" ? !p.ours : p.strategy === strat)));
+  const stratLabel = (k: string | null) => (k ? strategyInfo.find((x) => x.key === k)?.label ?? k : "Manual");
+  const close = async (p: Position) => {
+    const r = await post<{ ok: boolean; message?: string }>(`/api/accounts/${encodeURIComponent(p.account_id)}/positions/${encodeURIComponent(p.id)}/close`);
+    if (!r.ok) useStore.getState().pushToast({ level: "warning", title: "Close failed", message: r.message ?? "" });
   };
+  const usedStrats = Array.from(new Set(all.map((p) => p.strategy ?? "manual")));
   return (
-    <Glass className="p-4" title={`Open positions · ${execution === "mt5" ? "MT5" : "Paper"}`} right={<span className="num text-xs text-slate-400">{positions.length}</span>}>
+    <Glass className="p-4" title="Open positions"
+      right={
+        <div className="flex items-center gap-1.5">
+          {accounts.filter((a) => a.enabled).length > 1 && (
+            <select aria-label="Filter by account" value={acc} onChange={(e) => setAcc(e.target.value)} className="input w-auto py-0.5 text-[11px] [&>option]:bg-slate-900">
+              <option value="">All accounts</option>
+              {accounts.filter((a) => a.enabled).map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+            </select>
+          )}
+          {usedStrats.length > 1 && (
+            <select aria-label="Filter by strategy" value={strat} onChange={(e) => setStrat(e.target.value)} className="input w-auto py-0.5 text-[11px] [&>option]:bg-slate-900">
+              <option value="">All strategies</option>
+              {usedStrats.map((k) => <option key={k} value={k}>{k === "manual" ? "Manual" : stratLabel(k)}</option>)}
+            </select>
+          )}
+          <span className="num text-xs text-slate-400">{positions.length}</span>
+        </div>
+      }>
       {!positions.length && <p className="py-6 text-center text-sm text-slate-500">Flat. Approved signals will animate in here.</p>}
       <div className="mt-2 space-y-2">
         <AnimatePresence initial={false}>
           {positions.map((p) => {
-            const paper = isPaper(p);
-            const dir = paper ? p.direction : p.type === "BUY" ? "LONG" : "SHORT";
-            const pnl = paper ? p.unrealized_pnl + p.realized_pnl : p.profit;
-            const key = paper ? p.id : String(p.ticket);
+            const pnl = p.unrealized_pnl;
             return (
-              <motion.div key={key} layout initial={{ opacity: 0, y: 24, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, x: 80 }}
+              <motion.div key={`${p.account_id}:${p.id}`} layout initial={{ opacity: 0, y: 24, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, x: 80 }}
                 transition={{ type: "spring", stiffness: 300, damping: 24 }}
                 className="flex items-center gap-3 rounded-xl border border-white/[0.07] bg-black/25 p-3">
-                <span className={`chip ${dir === "LONG" ? "border-profit/50 text-emerald-300" : "border-loss/50 text-rose-300"}`}>{dir}</span>
+                <span className={`chip ${p.direction === "LONG" ? "border-profit/50 text-emerald-300" : "border-loss/50 text-rose-300"}`}>{p.direction}</span>
                 <div className="min-w-0 flex-1">
                   <div className="font-display text-sm font-semibold text-white">
-                    {paper ? p.instrument : p.symbol} <span className="num text-xs text-slate-400">{p.volume} lots {paper ? "" : `· #${p.ticket}`}</span>
-                    {paper && p.tp1_hit && <span className="chip ml-2 border-profit/40 text-[9px] text-emerald-300">TP1 ✓</span>}
-                    {paper && p.breakeven && <span className="chip ml-1 border-cyan-neon/40 text-[9px] text-cyan-200">BE</span>}
+                    {p.instrument} <span className="num text-xs text-slate-400">{p.volume} {p.venue === "mt5" || p.venue === "paper" ? "lots" : "units"} · #{p.id}</span>
+                    {p.tp1_hit && <span className="chip ml-2 border-profit/40 text-[9px] text-emerald-300">TP1 ✓</span>}
+                    {p.breakeven && <span className="chip ml-1 border-cyan-neon/40 text-[9px] text-cyan-200">BE</span>}
                   </div>
                   <div className="num mt-0.5 text-[11px] text-slate-400">
-                    @ {px(paper ? p.entry_price : p.price_open)} · SL {px(paper ? p.stop_loss : p.sl)} · TP {paper ? `${px(p.take_profit_1)} / ${px(p.take_profit_2)}` : px(p.tp)}
+                    @ {px(p.entry_price, p.instrument)} · SL {px(p.stop_loss, p.instrument)} · TP {p.take_profit_1 ? `${px(p.take_profit_1, p.instrument)} / ` : ""}{px(p.take_profit_2 ?? p.take_profit, p.instrument)}
                   </div>
+                  <div className="mt-0.5 truncate text-[10.5px] text-slate-500">{p.account_label ?? p.account_id} · {stratLabel(p.strategy)}</div>
                 </div>
                 <div className={`num text-sm font-semibold ${pnl >= 0 ? "text-profit" : "text-loss"}`}>{pnl >= 0 ? "+" : ""}{usd(pnl)}</div>
                 <button onClick={() => void close(p)} data-cursor="Close trade" className="btn-danger px-2.5 py-1 text-xs">Close</button>
@@ -54,10 +73,11 @@ function Positions() {
 
 function SignalFeed() {
   const [rows, setRows] = useState<JournalRow[]>([]);
-  const cycles = useStore((s) => s.lastCycle);
+  const cycleKey = useStore((s) => Object.values(s.lastCycle).map((c) => c.cycle_id).sort().join(","));
+  const strategyInfo = useStore((s) => s.strategyInfo);
   useEffect(() => {
     api<{ decisions: JournalRow[] }>("/api/journal?limit=25").then((d) => setRows(d.decisions)).catch(() => undefined);
-  }, [cycles.XAUUSD?.cycle_id, cycles.BTCUSD?.cycle_id]);
+  }, [cycleKey]);
   const tone: Record<string, string> = { taken: "border-profit/50 text-emerald-300", vetoed: "border-loss/50 text-rose-300", skipped: "border-warn/50 text-amber-200", error: "border-loss/50 text-rose-300" };
   return (
     <Glass className="flex h-full min-h-0 flex-col p-4" title="Signal feed">
@@ -69,7 +89,7 @@ function SignalFeed() {
               className="flex items-start gap-2 rounded-lg border border-white/[0.05] bg-black/20 px-3 py-2 text-[12px]">
               <span className={`chip flex-none ${tone[r.outcome] ?? "border-white/10 text-slate-300"}`}>{r.outcome}</span>
               <div className="min-w-0">
-                <div className="text-slate-200"><b>{r.instrument}</b> · <span className="num text-slate-500">{dateTime(r.ts)}</span></div>
+                <div className="text-slate-200"><b>{r.instrument}</b>{r.strategy ? <span className="text-slate-500"> · {strategyInfo.find((x) => x.key === r.strategy)?.label ?? r.strategy}</span> : null} · <span className="num text-slate-500">{dateTime(r.ts)}</span></div>
                 <div className="truncate text-slate-400">{r.summary}</div>
               </div>
             </motion.div>
